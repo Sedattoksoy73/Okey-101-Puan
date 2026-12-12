@@ -78,6 +78,7 @@ class OkeyEngine {
                 openedPairCount: 0,
                 mustOpenThisTurn: false,
                 drawnDiscardTileId: null,
+                drawnDiscardPenalty: null,
                 openedOnTurn: null
             };
         });
@@ -95,6 +96,16 @@ class OkeyEngine {
         this.winType = null;
         // 101 Okey'de ceza puanı (düşük puan iyidir)
         this.scores = [0, 0, 0, 0];
+        this.roundScores = [0, 0, 0, 0];
+    }
+
+    addScore(playerIndex, delta) {
+        if (!Number.isFinite(delta) || delta === 0) return;
+        this.scores[playerIndex] = (this.scores[playerIndex] || 0) + delta;
+        if (!Array.isArray(this.roundScores) || this.roundScores.length !== 4) {
+            this.roundScores = [0, 0, 0, 0];
+        }
+        this.roundScores[playerIndex] = (this.roundScores[playerIndex] || 0) + delta;
     }
 
     // 106 taşlık deste oluştur (2 x 52 normal + 2 Sahte Okey)
@@ -133,6 +144,7 @@ class OkeyEngine {
         this.deck = this.generateDeck();
         this.discards = [[], [], [], []];
         this.tableOpenedMelds = [];
+        this.roundScores = [0, 0, 0, 0];
         this.minRunScoreToOpen = 101;
         this.minPairsToOpen = 5;
         this.gameOver = false;
@@ -153,6 +165,7 @@ class OkeyEngine {
             this.players[p].openedPairCount = 0;
             this.players[p].mustOpenThisTurn = false;
             this.players[p].drawnDiscardTileId = null;
+            this.players[p].drawnDiscardPenalty = null;
             this.players[p].openedOnTurn = null;
             this.players[p].tiles = [];
         }
@@ -213,7 +226,9 @@ class OkeyEngine {
                 melds: entry.melds.map(cloneMeld)
             })),
             minRunScoreToOpen: this.minRunScoreToOpen,
-            minPairsToOpen: this.minPairsToOpen
+            minPairsToOpen: this.minPairsToOpen,
+            scores: [...this.scores],
+            roundScores: [...(this.roundScores || [0, 0, 0, 0])]
         };
         this.turnHasUndoableActions = false;
     }
@@ -258,6 +273,8 @@ class OkeyEngine {
         }));
         this.minRunScoreToOpen = snap.minRunScoreToOpen;
         this.minPairsToOpen = snap.minPairsToOpen;
+        if (Array.isArray(snap.scores)) this.scores = [...snap.scores];
+        if (Array.isArray(snap.roundScores)) this.roundScores = [...snap.roundScores];
         this.turnMeldLayoffCounts = new Map();
         this.turnHasUndoableActions = false;
 
@@ -344,6 +361,13 @@ class OkeyEngine {
         if (!p.hasOpened) {
             p.mustOpenThisTurn = true;
         }
+        // Yandan taş alınınca taşı atan oyuncuya taşın değerinin 10 katı ceza yazılır
+        const penaltyVal = tile.isOkey ? (this.okeyValue || 1) : tile.getEffectiveValue(this);
+        const penaltyAmount = penaltyVal * 10;
+        this.addScore(prevPlayer, penaltyAmount);
+        p.drawnDiscardPenalty = { targetSeat: prevPlayer, amount: penaltyAmount };
+        tile._leftTakePenalty = { targetSeat: prevPlayer, amount: penaltyAmount };
+
         this.turnPhase = 'discard';
         this.captureTurnUndoSnapshot(playerIndex);
         return tile;
@@ -394,6 +418,10 @@ class OkeyEngine {
         const returnedTile = p.tiles.splice(tileIdx, 1)[0];
         const prevPlayer = (playerIndex + 3) % 4;
         this.discards[prevPlayer].push(returnedTile);
+        if (p.drawnDiscardPenalty && p.drawnDiscardPenalty.amount) {
+            this.addScore(p.drawnDiscardPenalty.targetSeat, -p.drawnDiscardPenalty.amount);
+        }
+        p.drawnDiscardPenalty = null;
         p.drawnDiscardTileId = null;
         p.mustOpenThisTurn = false;
         this.turnPhase = 'draw';
@@ -430,15 +458,16 @@ class OkeyEngine {
         this.discards[playerIndex].push(discardedTile);
         p.mustOpenThisTurn = false;
         p.drawnDiscardTileId = null;
+        p.drawnDiscardPenalty = null;
 
         // İşlek taş veya Okey atma cezası (+101) — son bitiş taşı hariç
         let penaltyReason = null;
         if (!isWinningDiscard) {
             if (discardedTile.isOkey) {
-                this.scores[playerIndex] += 101;
+                this.addScore(playerIndex, 101);
                 penaltyReason = 'okey_discard_penalty';
             } else if (this.isTilePlayableOnTable(discardedTile)) {
-                this.scores[playerIndex] += 101;
+                this.addScore(playerIndex, 101);
                 penaltyReason = 'islek_tile_penalty';
             }
         }
@@ -488,7 +517,7 @@ class OkeyEngine {
         const winMultiplier = (discardedOkey ? 2 : 1) * (isElden || isPairsWin ? 2 : 1);
         const finishBonus = -101 * winMultiplier;
         const partnerIdx = this.getPartnerIndex(winnerIndex);
-        this.scores[winnerIndex] += finishBonus;
+        this.addScore(winnerIndex, finishBonus);
         for (let i = 0; i < 4; i++) {
             if (i === winnerIndex) continue;
             if (this.settings && this.settings.paired && i === partnerIdx) {
@@ -497,12 +526,12 @@ class OkeyEngine {
             }
             const opp = this.players[i];
             if (!opp.hasOpened) {
-                this.scores[i] += 202 * winMultiplier;
+                this.addScore(i, 202 * winMultiplier);
             } else {
                 const handSum = opp.tiles.reduce((sum, t) => sum + (t.isOkey ? 101 : t.value), 0);
                 // Vikipedi 101 kuralı: Çift açan oyuncu kaybederse elindeki taşlar 2 kat ceza yazılır
                 const oppPairMult = opp.openedType === 'pairs' ? 2 : 1;
-                this.scores[i] += handSum * winMultiplier * oppPairMult;
+                this.addScore(i, handSum * winMultiplier * oppPairMult);
             }
         }
 
@@ -526,11 +555,11 @@ class OkeyEngine {
         for (let i = 0; i < 4; i++) {
             const p = this.players[i];
             if (!p.hasOpened) {
-                this.scores[i] += 202;
+                this.addScore(i, 202);
             } else {
                 const handSum = p.tiles.reduce((sum, t) => sum + (t.isOkey ? 101 : t.value), 0);
                 const pairMult = p.openedType === 'pairs' ? 2 : 1;
-                this.scores[i] += handSum * pairMult;
+                this.addScore(i, handSum * pairMult);
             }
         }
 
@@ -1060,6 +1089,14 @@ class OkeyEngine {
         return [
             this.scores[0] + this.scores[2],
             this.scores[1] + this.scores[3]
+        ];
+    }
+
+    getTeamRoundScores() {
+        const rs = this.roundScores || [0, 0, 0, 0];
+        return [
+            (rs[0] || 0) + (rs[2] || 0),
+            (rs[1] || 0) + (rs[3] || 0)
         ];
     }
 
@@ -1712,14 +1749,25 @@ class OkeyEngine {
         const tile = p.tiles[tileIdx];
         const targetMeld = entry.melds[meldIndex];
 
-        // Öncelik 1: Perde OKEY varsa ve bu taş OKEY'in yerine geçiyorsa OKEY'i geri al!
+        // Öncelik 1: Perde veya çiftte OKEY varsa ve bu taş OKEY'in yerine geçiyorsa OKEY'i geri al!
+        // Rakibin açtığı per veya çiftten okey alınırsa rakip +101 ceza daha yer.
         const swapRes = this.canSwapOkeyFromMeld(tile, targetMeld);
         if (swapRes.valid) {
             entry.melds[meldIndex] = swapRes.newMeld;
             p.tiles[tileIdx] = swapRes.swappedOkey;
+            const isPartner = Boolean(
+                this.settings &&
+                this.settings.paired &&
+                this.getPartnerIndex(playerIndex) === entry.playerIndex
+            );
+            const isOpponent = entry.playerIndex !== playerIndex && !isPartner;
+            if (isOpponent) {
+                this.addScore(entry.playerIndex, 101);
+            }
             return {
                 success: true,
                 swappedOkey: swapRes.swappedOkey,
+                okeyTakePenaltyTarget: isOpponent ? entry.playerIndex : null,
                 tile,
                 meld: swapRes.newMeld
             };

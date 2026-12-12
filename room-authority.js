@@ -203,7 +203,9 @@
                     winner: engine.winner,
                     winType: engine.winType,
                     scores: [...engine.scores],
+                    roundScores: [...(engine.roundScores || [0, 0, 0, 0])],
                     teamScores: engine.getTeamScores(),
+                    teamRoundScores: engine.getTeamRoundScores(),
                     minRunScoreToOpen: engine.minRunScoreToOpen || 101,
                     minPairsToOpen: engine.minPairsToOpen || 5,
                     myHand: myPlayer ? myPlayer.tiles.map(t => this.serializeTile(t)) : [],
@@ -768,10 +770,13 @@
                     this.sendError(clientId, (canDraw && canDraw.reason) || 'Yerden sadece elinizi açacaksanız taş alabilirsiniz.');
                     return;
                 }
-                engine.drawFromDiscard(seat);
+                const drawnTile = engine.drawFromDiscard(seat);
+                const penSuffix = (drawnTile && drawnTile._leftTakePenalty)
+                    ? ` (${engine.players[drawnTile._leftTakePenalty.targetSeat].name} +${drawnTile._leftTakePenalty.amount} ceza)`
+                    : '';
                 room.lastMessage = player.hasOpened
-                    ? `${player.name} yandan taş çekti.`
-                    : `${player.name} yandan taş çekti (açmak zorunda veya geri bırakabilir).`;
+                    ? `${player.name} yandan taş çekti.${penSuffix}`
+                    : `${player.name} yandan taş çekti${penSuffix} (açmak zorunda veya geri bırakabilir).`;
                 this.scheduleTurnTimer(room, true);
                 this.broadcastRoom(room, 'draw');
                 return;
@@ -915,9 +920,17 @@
                     return;
                 }
                 engine.turnHasUndoableActions = true;
-                room.lastMessage = resLay.swappedOkey
-                    ? `${player.name} yerdeki perden OKEY aldı!`
-                    : `${player.name} açık pere taş işledi.`;
+                if (resLay.swappedOkey) {
+                    const targetSeat = resLay.okeyTakePenaltyTarget;
+                    if (targetSeat !== null && targetSeat !== undefined && engine.players[targetSeat]) {
+                        const targetName = engine.players[targetSeat].name;
+                        room.lastMessage = `${player.name}, ${targetName}'in elinden OKEY aldı! (${targetName} +101 ceza)`;
+                    } else {
+                        room.lastMessage = `${player.name} yerdeki perden OKEY aldı!`;
+                    }
+                } else {
+                    room.lastMessage = `${player.name} açık pere taş işledi.`;
+                }
                 this.broadcastRoom(room, 'move');
                 return;
             }
@@ -1019,8 +1032,11 @@
                     if (engine.turnPhase === 'draw') {
                         const drawChoice = engine.decideAiDraw(seat);
                         if (drawChoice === 'discard') {
-                            engine.drawFromDiscard(seat);
-                            room.lastMessage = `${bot.name} yerden taş çekti.`;
+                            const botDrawn = engine.drawFromDiscard(seat);
+                            const penSuffix = (botDrawn && botDrawn._leftTakePenalty)
+                                ? ` (${engine.players[botDrawn._leftTakePenalty.targetSeat].name} +${botDrawn._leftTakePenalty.amount} ceza)`
+                                : '';
+                            room.lastMessage = `${bot.name} yerden taş çekti.${penSuffix}`;
                         } else {
                             if (engine.deck.length === 0) {
                                 engine.finishRoundByDeckExhaustion();
